@@ -1,0 +1,114 @@
+You are an expert Android + backend engineer. Build a minimal but working POC that scans a user-picked directory of AUDIO files on Android and uploads only-new files to a backend with exponential backoff and reboot resilience. Then provide a tiny backend (FastAPI) endpoint to receive uploads. Deliver production-lean code with comments and a README.
+
+## High-level requirements
+- Android app (Kotlin):
+  - One-time directory picker via SAF (persistable URI).
+  - Background scanning & upload using WorkManager with EXPONENTIAL backoff.
+  - Deduplicate: do not re-upload the same file (use a simple key for POC).
+  - Upload streaming (no readBytes into memory).
+  - Survive device reboot: re-enqueue periodic work after BOOT_COMPLETED.
+  - Only process audio files (.mp3, .wav, MIME audio/*).
+- Backend (Python FastAPI):
+  - Single POST /upload (multipart) that writes the uploaded file to disk (POC).
+  - Return JSON {status:"ok"} on success.
+  - Provide instructions to run locally.
+- Include a README with run/test steps and acceptance criteria.
+
+## Android details
+- Project: Gradle Kotlin DSL, minSdk 26+, target latest stable.
+- Dependencies:
+  - androidx.work:work-runtime-ktx:2.9.0
+  - androidx.documentfile:documentfile:1.0.1
+  - com.squareup.okhttp3:okhttp:4.12.0
+- Manifest:
+  - INTERNET, RECEIVE_BOOT_COMPLETED permissions.
+  - One launcher Activity: PickFolderActivity.
+  - One BroadcastReceiver: BootReceiver handling BOOT_COMPLETED and LOCKED_BOOT_COMPLETED.
+- Storage Access:
+  - On first launch, prompt user to choose a folder via OpenDocumentTree.
+  - Persist read/write permission with takePersistableUriPermission.
+  - Save the chosen treeUri in SharedPreferences under key "treeUri".
+- Background work:
+  - Implement DirScanUploadWorker : CoroutineWorker.
+  - Schedule a PeriodicWork (15 min) named "dir-scan-upload" with:
+    - setBackoffCriteria(EXPONENTIAL, 30 seconds)
+    - No special network constraints for POC (ok to add UNMETERED as a comment).
+  - On each run:
+    - Resolve treeUri -> DocumentFile tree.
+    - Iterate non-recursive for POC (comment how to recurse later).
+    - Filter audio files: MIME startsWith("audio/") OR by extension .mp3/.wav (case-insensitive).
+    - Dedup key = "${name}|${length}|${lastModified}" stored in SharedPreferences string set "uploaded".
+    - If not seen:
+      - Stream upload with OkHttp Multipart to BACKEND_UPLOAD_URL (placeholder), field name "file".
+      - If HTTP 2xx: markUploaded(key); else Result.retry().
+    - Any IOException -> Result.retry() to trigger exponential backoff.
+- Reboot:
+  - BootReceiver.onReceive -> schedule the periodic work again.
+- Logging:
+  - Add Log.d tags for "ScanStart", "Uploading:<name>", "Uploaded:<name>", "Retry:<reason>".
+
+## Android file structure (create these files):
+- app/src/main/AndroidManifest.xml
+- app/src/main/java/com/example/uploader/PickFolderActivity.kt
+- app/src/main/java/com/example/uploader/BootReceiver.kt
+- app/src/main/java/com/example/uploader/DirScanUploadWorker.kt
+- app/src/main/java/com/example/uploader/WorkScheduler.kt
+- app/build.gradle.kts (with the dependencies)
+- gradle settings as usual
+
+## Android code specifics
+- PickFolderActivity:
+  - OnCreate: read "treeUri". If null -> launch OpenDocumentTree; else -> call scheduleDirectoryScan(context) and finish().
+  - In ActivityResult callback: persist permission, save "treeUri", schedule work, finish().
+- WorkScheduler.scheduleDirectoryScan(Context):
+  - PeriodicWorkRequestBuilder<DirScanUploadWorker>(15, TimeUnit.MINUTES)
+  - setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+  - enqueueUniquePeriodicWork("dir-scan-upload", ExistingPeriodicWorkPolicy.UPDATE, request)
+- DirScanUploadWorker:
+  - Build multipart: .addFormDataPart("file", filename, object : RequestBody { contentType(); contentLength(); writeTo(sink) { stream from ContentResolver and write in 64KB chunks } })
+  - Request.Builder().url(BACKEND_UPLOAD_URL).post(multipart)
+  - Use resp.isSuccessful for success; else Result.retry()
+
+## Backend (FastAPI) details
+- Files:
+  - server/main.py
+  - requirements.txt: fastapi, uvicorn
+- main.py:
+  - POST /upload accepts UploadFile file.
+  - Save to ./uploads/<timestamp>_<filename> in chunks.
+  - Return {"status":"ok","path":...}
+- Run:
+  - python -m venv .venv && source .venv/bin/activate (or .venv\Scripts\activate on Windows)
+  - pip install -r requirements.txt
+  - uvicorn main:app --host 0.0.0.0 --port 8080
+- Set BACKEND_UPLOAD_URL (Android) to http://10.0.2.2:8080/upload for Android emulator.
+
+## README (author it for me)
+Include:
+- Overview and architecture diagram (ASCII ok).
+- Android setup steps, how to change BACKEND_UPLOAD_URL.
+- How to run FastAPI backend locally.
+- Test plan:
+  1) Launch Android app, pick folder with some .mp3/.wav files.
+  2) Observe logcat: "ScanStart" -> "Uploading" -> "Uploaded".
+  3) Turn on airplane mode to force retries (confirm retries/backoff in logs).
+  4) Reboot device/emulator; after boot, confirm periodic worker still runs (eventually).
+  5) Verify files saved under server/uploads/.
+- Known limitations in POC: no auth, no resumable multipart, no Room DB, non-recursive scan.
+- Next steps: switch to Room and sha256; add presigned PUT; add processing pipeline; add ForegroundService for very large files; add UI diagnostics.
+
+## Acceptance criteria
+- Building the Android app produces an APK that prompts for folder, then runs periodic scans and uploads audio files.
+- Backend receives files and saves them to disk.
+- Exponential backoff is observable by forcing network errors.
+- After reboot, the worker is re-enqueued and resumes behavior without opening the app.
+- Dedup prevents re-uploading unchanged files.
+
+## Deliverables from you (Copilot)
+1) All Android Kotlin source files and Gradle configs per the structure.
+2) FastAPI server files (main.py, requirements.txt).
+3) A concise README.md with the steps and test plan above.
+4) Inline comments in code where I must replace BACKEND_UPLOAD_URL.
+5) Optional bonus: a simple unit test for a helper method that builds the dedup key.
+
+Start generating the files now.
